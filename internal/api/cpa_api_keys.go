@@ -33,20 +33,15 @@ type cpaAPIKeyListResponse struct {
 }
 
 type cpaAPIKeySettingsResponse struct {
-	ID             string  `json:"id"`
-	APIKey         string  `json:"apiKey,omitempty"`
-	KeyAlias       string  `json:"keyAlias"`
-	DisplayKey     string  `json:"displayKey"`
-	Label          string  `json:"label"`
-	LastSyncedAt   *string `json:"lastSyncedAt"`
-	SourceType     string  `json:"sourceType"`
-	AccessProvider string  `json:"accessProvider"`
-	IsDeleted      *bool   `json:"isDeleted,omitempty"`
+	cpaAPIKeyResponse
+	APIKey    string `json:"apiKey,omitempty"`
+	IsDeleted *bool  `json:"isDeleted,omitempty"`
 }
 
 type cpaAPIKeySettingsListResponse struct {
-	Items          []cpaAPIKeySettingsResponse `json:"items"`
-	IncludeDeleted bool                        `json:"includeDeleted,omitempty"`
+	Items               []cpaAPIKeySettingsResponse `json:"items"`
+	HideAPIKeyPlaintext bool                        `json:"hideApiKeyPlaintext"`
+	IncludeDeleted      bool                        `json:"includeDeleted,omitempty"`
 }
 
 type cpaAPIKeyOption struct {
@@ -62,7 +57,7 @@ type updateCPAAPIKeyAliasRequest struct {
 	KeyAlias string `json:"keyAlias"`
 }
 
-func registerCPAAPIKeyRoutes(router gin.IRoutes, provider service.CPAAPIKeyProvider, usageProvider service.UsageProvider) {
+func registerCPAAPIKeyRoutes(router gin.IRoutes, provider service.CPAAPIKeyProvider, usageProvider service.UsageProvider, hideAPIKeyPlaintext bool) {
 	router.GET("/usage/api-keys", func(c *gin.Context) {
 		rows, err := listCPAAPIKeyRows(c, provider)
 		if err != nil {
@@ -72,12 +67,17 @@ func registerCPAAPIKeyRoutes(router gin.IRoutes, provider service.CPAAPIKeyProvi
 	})
 
 	router.GET("/usage/api-keys/settings", func(c *gin.Context) {
+		setNoStoreHeaders(c)
 		includeDeleted := c.Query("include_deleted") == "true" && provider != nil
-		rows, err := listCPAAPIKeySettingsRows(c, provider, includeDeleted)
+		rows, err := listCPAAPIKeySettingsRows(c, provider, includeDeleted, hideAPIKeyPlaintext)
 		if err != nil {
 			return
 		}
-		c.JSON(http.StatusOK, cpaAPIKeySettingsListResponse{Items: rows, IncludeDeleted: includeDeleted})
+		c.JSON(http.StatusOK, cpaAPIKeySettingsListResponse{
+			Items:               rows,
+			HideAPIKeyPlaintext: hideAPIKeyPlaintext,
+			IncludeDeleted:      includeDeleted,
+		})
 	})
 
 	router.GET("/usage/api-keys/options", func(c *gin.Context) {
@@ -146,7 +146,7 @@ func listCPAAPIKeyRows(c *gin.Context, provider service.CPAAPIKeyProvider) ([]cp
 	return response, nil
 }
 
-func listCPAAPIKeySettingsRows(c *gin.Context, provider service.CPAAPIKeyProvider, includeDeleted bool) ([]cpaAPIKeySettingsResponse, error) {
+func listCPAAPIKeySettingsRows(c *gin.Context, provider service.CPAAPIKeyProvider, includeDeleted bool, hideAPIKeyPlaintext bool) ([]cpaAPIKeySettingsResponse, error) {
 	if provider == nil {
 		return []cpaAPIKeySettingsResponse{}, nil
 	}
@@ -157,7 +157,7 @@ func listCPAAPIKeySettingsRows(c *gin.Context, provider service.CPAAPIKeyProvide
 	}
 	response := make([]cpaAPIKeySettingsResponse, 0, len(rows))
 	for _, row := range rows {
-		response = append(response, toCPAAPIKeySettingsResponse(row, includeDeleted))
+		response = append(response, toCPAAPIKeySettingsResponse(row, includeDeleted, hideAPIKeyPlaintext))
 	}
 	return response, nil
 }
@@ -208,32 +208,15 @@ func toCPAAPIKeyResponse(row entities.CPAAPIKey) cpaAPIKeyResponse {
 	}
 }
 
-func toCPAAPIKeySettingsResponse(row entities.CPAAPIKey, includeDeleted bool) cpaAPIKeySettingsResponse {
-	label := helper.CPAAPIKeyDisplayName(row)
-	var lastSyncedAt *string
-	if row.LastSyncedAt != nil {
-		value := timeutil.FormatStorageTime(*row.LastSyncedAt)
-		lastSyncedAt = &value
+func toCPAAPIKeySettingsResponse(row entities.CPAAPIKey, includeDeleted bool, hideAPIKeyPlaintext bool) cpaAPIKeySettingsResponse {
+	response := cpaAPIKeySettingsResponse{cpaAPIKeyResponse: toCPAAPIKeyResponse(row)}
+	if !hideAPIKeyPlaintext && response.SourceType == entities.CPAAPIKeySourceNative {
+		response.APIKey = row.APIKey
 	}
-	apiKey := row.APIKey
-	if row.SourceType == entities.CPAAPIKeySourcePlugin {
-		apiKey = ""
-	}
-	var isDeleted *bool
 	if includeDeleted {
-		isDeleted = &row.IsDeleted
+		response.IsDeleted = &row.IsDeleted
 	}
-	return cpaAPIKeySettingsResponse{
-		ID:             strconv.FormatInt(row.ID, 10),
-		APIKey:         apiKey,
-		KeyAlias:       row.KeyAlias,
-		DisplayKey:     helper.CPAAPIKeyMaskedDisplayKey(row),
-		Label:          label,
-		LastSyncedAt:   lastSyncedAt,
-		SourceType:     cpaAPIKeySourceType(row),
-		AccessProvider: row.AccessProvider,
-		IsDeleted:      isDeleted,
-	}
+	return response
 }
 
 func cpaAPIKeySourceType(row entities.CPAAPIKey) string {
